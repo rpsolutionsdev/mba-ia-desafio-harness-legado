@@ -1,0 +1,6 @@
+#!/usr/bin/env sh
+set -eu
+
+# Hook pre-commit: bloqueia commits com erros de tipo (G1) ou lint (G2)
+npm run gates:hook
+
