@@ -1,5 +1,6 @@
 import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
+import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -115,38 +116,40 @@ function checkG2AndG5() {
 function checkG3() {
   const apiDir = path.join(ROOT, 'api')
   const vitestBin = localBin(apiDir, 'vitest')
-  const res = runCmd(vitestBin, ['run', '--reporter=json'], apiDir)
-  if (res.status !== 0) {
-    let found = false
-    try {
-      const out = (res.stdout || '').trim()
-      const jsonStart = out.indexOf('{')
-      const jsonEnd = out.lastIndexOf('}')
-      if (jsonStart !== -1 && jsonEnd > jsonStart) {
-        const report = JSON.parse(out.slice(jsonStart, jsonEnd + 1))
-        for (const suite of report.testResults || []) {
-          if (suite.status === 'failed') {
-            found = true
-            addViolation('G3', toRel(suite.name, apiDir))
+  const tmpReport = path.join(os.tmpdir(), `balcao-vitest-${process.pid}-${Date.now()}.json`)
+  try {
+    const res = runCmd(vitestBin, ['run', '--reporter=json', `--outputFile=${tmpReport}`], apiDir)
+    if (res.status !== 0) {
+      let found = false
+      try {
+        if (fs.existsSync(tmpReport)) {
+          const report = JSON.parse(fs.readFileSync(tmpReport, 'utf8'))
+          for (const suite of report.testResults || []) {
+            if (suite.status === 'failed') {
+              found = true
+              addViolation('G3', toRel(suite.name, apiDir))
+            }
           }
         }
+      } catch {
+        // fallback abaixo
       }
-    } catch {
-      // fallback abaixo
-    }
-    if (!found) {
-      const combined = `${res.stdout || ''}\n${res.stderr || ''}`
-      const regex = /((?:api\/)?src\/[^\s:'")]+?\.test\.ts)/g
-      let match
-      while ((match = regex.exec(combined)) !== null) {
-        found = true
-        const p = match[1].startsWith('api/') ? match[1] : `api/${match[1]}`
-        addViolation('G3', p)
+      if (!found) {
+        const combined = `${res.stdout || ''}\n${res.stderr || ''}`
+        const regex = /((?:api\/)?src\/[^\s:'")]+?\.test\.ts)/g
+        let match
+        while ((match = regex.exec(combined)) !== null) {
+          found = true
+          const p = match[1].startsWith('api/') ? match[1] : `api/${match[1]}`
+          addViolation('G3', p)
+        }
+      }
+      if (!found) {
+        addViolation('G3', 'api/src', '(testes unitários falharam)')
       }
     }
-    if (!found) {
-      addViolation('G3', 'api/src', '(testes unitários falharam)')
-    }
+  } finally {
+    fs.rmSync(tmpReport, { force: true })
   }
 }
 
