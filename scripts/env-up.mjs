@@ -309,18 +309,22 @@ async function main() {
   const apiUrl = `http://localhost:${apiPort}`
   const webUrl = `http://localhost:${webPort}`
 
-  const apiEnvContent = [
-    `DATABASE_URL=${databaseUrl}`,
-    `DATABASE_URL_TEST=${databaseUrlTest}`,
-    `JWT_SECRET=dev-secret-${instanceId}`,
-    `AI_MODE=fake`,
-    `OPENAI_API_KEY=`,
-    `UPLOAD_DIR=${UPLOAD_DIR}`,
-    `PORT=${apiPort}`,
-    `CORS_ORIGIN=${webUrl}`,
-    `TRIAGE_INTERVAL_MS=2000`,
-    '',
-  ].join('\n')
+  const apiRuntimeEnv = {
+    DATABASE_URL: databaseUrl,
+    DATABASE_URL_TEST: databaseUrlTest,
+    JWT_SECRET: `dev-secret-${instanceId}`,
+    AI_MODE: 'fake',
+    OPENAI_API_KEY: '',
+    UPLOAD_DIR: UPLOAD_DIR,
+    PORT: String(apiPort),
+    CORS_ORIGIN: webUrl,
+    TRIAGE_INTERVAL_MS: '2000',
+  }
+
+  const apiEnvContent =
+    Object.entries(apiRuntimeEnv)
+      .map(([k, v]) => `${k}=${v}`)
+      .join('\n') + '\n'
   fs.writeFileSync(path.join(API_DIR, '.env'), apiEnvContent, 'utf8')
 
   const webEnvContent = [`VITE_API_URL=${apiUrl}`, `VITE_PORT=${webPort}`, ''].join('\n')
@@ -330,10 +334,11 @@ async function main() {
   console.log('Aplicando migrations e seed...')
   runChecked(localBin(API_DIR, 'prisma'), ['migrate', 'deploy'], {
     cwd: API_DIR,
-    env: { ...process.env, DATABASE_URL: databaseUrl },
+    env: { ...process.env, ...apiRuntimeEnv },
   })
   runChecked(localBin(API_DIR, 'tsx'), ['--env-file=.env', 'prisma/seed.ts'], {
     cwd: API_DIR,
+    env: { ...process.env, ...apiRuntimeEnv },
   })
 
   // 5. Subir serviços em background
@@ -347,7 +352,13 @@ async function main() {
 
   if (!apiRunning) {
     console.log(`Subindo API em ${apiUrl}...`)
-    apiPid = spawnBackground(localBin(API_DIR, 'tsx'), ['--env-file=.env', 'src/main.ts'], API_DIR, apiLog)
+    apiPid = spawnBackground(
+      localBin(API_DIR, 'tsx'),
+      ['--env-file=.env', 'src/main.ts'],
+      API_DIR,
+      apiLog,
+      apiRuntimeEnv,
+    )
   }
 
   if (!workerRunning) {
@@ -357,6 +368,7 @@ async function main() {
       ['--env-file=.env', 'src/jobs/triage-worker.ts'],
       API_DIR,
       workerLog,
+      apiRuntimeEnv,
     )
   }
 
