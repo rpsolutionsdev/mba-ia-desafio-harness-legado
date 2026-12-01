@@ -1,0 +1,13 @@
+{
+  "$schema": "https://unpkg.com/knip@5/schema.json",
+  "ignoreWorkspaces": ["."],
+  "workspaces": {
+    "api": {
+      "entry": ["src/**/*.test.ts", "test/**/*.test.ts"],
+      "project": ["src/**/*.ts", "prisma/**/*.ts", "test/**/*.ts"]
+    },
+    "web": {
+      "project": ["src/**/*.{ts,tsx}"]
+    }
+  }
+}
