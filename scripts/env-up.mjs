@@ -63,7 +63,7 @@ function checkPortOnHost(port, host) {
     const server = net.createServer()
     server.unref()
     server.once('error', (err) => {
-      if (host === '::1' && (err.code === 'EADDRNOTAVAIL' || err.code === 'EAFNOSUPPORT')) {
+      if ((host === '::' || host === '::1') && (err.code === 'EADDRNOTAVAIL' || err.code === 'EAFNOSUPPORT')) {
         resolve(true)
         return
       }
@@ -76,12 +76,12 @@ function checkPortOnHost(port, host) {
 }
 
 async function isPortFree(port) {
-  const checks = await Promise.all([
-    checkPortOnHost(port, '0.0.0.0'),
-    checkPortOnHost(port, '127.0.0.1'),
-    checkPortOnHost(port, '::1'),
-  ])
-  return checks.every(Boolean)
+  for (const host of ['::', '0.0.0.0', '127.0.0.1', '::1']) {
+    if (!(await checkPortOnHost(port, host))) {
+      return false
+    }
+  }
+  return true
 }
 
 async function findFreePort(startPort, exclude = new Set()) {
@@ -102,20 +102,30 @@ function isProcessAlive(pid) {
   }
 }
 
-function stopProcess(pid) {
+async function stopProcess(pid) {
   if (!isProcessAlive(pid)) return
   if (process.platform === 'win32') {
     spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore' })
     return
   }
-  try {
-    process.kill(-pid, 'SIGTERM')
-  } catch {
+  const send = (sig) => {
     try {
-      process.kill(pid, 'SIGTERM')
+      process.kill(-pid, sig)
     } catch {
-      // ignore
+      try {
+        process.kill(pid, sig)
+      } catch {
+        // ignore
+      }
     }
+  }
+  send('SIGTERM')
+  const deadline = Date.now() + 3000
+  while (Date.now() < deadline && isProcessAlive(pid)) {
+    await sleep(150)
+  }
+  if (isProcessAlive(pid)) {
+    send('SIGKILL')
   }
 }
 
@@ -135,10 +145,12 @@ async function checkHttp(url) {
 async function waitForHttp(url, timeoutMs, pid, logFile, label) {
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
-    if (await checkHttp(url)) return
     if (pid && !isProcessAlive(pid)) {
       const tail = fs.existsSync(logFile) ? fs.readFileSync(logFile, 'utf8').slice(-2000) : ''
       throw new Error(`${label} encerrou antes de ficar pronto.\n${tail}`)
+    }
+    if (await checkHttp(url)) {
+      if (!pid || isProcessAlive(pid)) return
     }
     await sleep(400)
   }
@@ -186,6 +198,18 @@ function setupGitHooks() {
   }
 }
 
+function needsPrismaGenerate() {
+  const generatedClient = path.join(API_DIR, 'node_modules', '.prisma', 'client', 'index.d.ts')
+  const generatedSchema = path.join(API_DIR, 'node_modules', '.prisma', 'client', 'schema.prisma')
+  if (!fs.existsSync(generatedClient) || !fs.existsSync(generatedSchema)) {
+    return true
+  }
+  const sourceSchema = path.join(API_DIR, 'prisma', 'schema.prisma')
+  if (!fs.existsSync(sourceSchema)) return false
+  const normalize = (s) => s.replace(/\r\n/g, '\n')
+  return normalize(fs.readFileSync(sourceSchema, 'utf8')) !== normalize(fs.readFileSync(generatedSchema, 'utf8'))
+}
+
 function ensureDependencies() {
   const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm'
   if (!fs.existsSync(path.join(ROOT, 'node_modules'))) {
@@ -200,7 +224,9 @@ function ensureDependencies() {
     console.log('Instalando dependências do front...')
     runChecked(npmCmd, ['ci'], { cwd: WEB_DIR })
   }
-  runChecked(localBin(API_DIR, 'prisma'), ['generate'], { cwd: API_DIR })
+  if (needsPrismaGenerate()) {
+    runChecked(localBin(API_DIR, 'prisma'), ['generate'], { cwd: API_DIR })
+  }
 }
 
 function isComposeDbRunning(composeProject, envVars) {
@@ -220,7 +246,7 @@ async function waitForPostgres(composeProject, dbName, envVars, timeoutMs = 6000
   while (Date.now() < deadline) {
     const res = runQuiet(
       'docker',
-      ['compose', '-p', composeProject, 'exec', '-T', 'db', 'pg_isready', '-U', 'balcao', '-d', dbName],
+      ['compose', '-p', composeProject, 'exec', '-T', 'db', 'pg_isready', '-h', '127.0.0.1', '-U', 'balcao', '-d', dbName],
       { cwd: ROOT, env: { ...process.env, ...envVars } },
     )
     if (res.status === 0) return
@@ -274,7 +300,7 @@ async function main() {
     Boolean(apiPort && isProcessAlive(prev?.pids?.api) && (await checkHttp(`http://localhost:${apiPort}/api/health`)))
 
   if (!apiRunning) {
-    if (prev?.pids?.api) stopProcess(prev.pids.api)
+    if (prev?.pids?.api) await stopProcess(prev.pids.api)
     apiPort = await findFreePort(4000, usedPorts)
   }
   usedPorts.add(apiPort)
@@ -287,20 +313,20 @@ async function main() {
     Boolean(webPort && isProcessAlive(prev?.pids?.web) && (await checkHttp(`http://localhost:${webPort}/`)))
 
   if (!webRunning) {
-    if (prev?.pids?.web) stopProcess(prev.pids.web)
+    if (prev?.pids?.web) await stopProcess(prev.pids.web)
     webPort = await findFreePort(5173, usedPorts)
   }
   usedPorts.add(webPort)
 
   const webChanged = Boolean(prev && prev.webPort !== webPort)
   if (webChanged && apiRunning) {
-    stopProcess(prev.pids.api)
+    await stopProcess(prev.pids.api)
     apiRunning = false
   }
 
   let workerRunning = !pgChanged && Boolean(isProcessAlive(prev?.pids?.worker))
   if (!workerRunning && prev?.pids?.worker) {
-    stopProcess(prev.pids.worker)
+    await stopProcess(prev.pids.worker)
   }
 
   // 3. Escrever arquivos .env da cópia
